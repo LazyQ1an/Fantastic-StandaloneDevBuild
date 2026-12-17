@@ -127,6 +127,7 @@ export const OPTIONS = {
     spatial: ['auto', 'always', 'off'],
     // 歌曲之间的过渡（player.js 的 Mixer，规划见 automix.js）：off 无缝衔接；automix 按 Apple Music 的音频分析规划；crossfade 固定时长
     transition: ['off', 'automix', 'crossfade'],
+    activity: ['off', 'local', 'send'],
   },
   download: {
     // 首选音质；没有时按 fallback 降级
@@ -158,6 +159,8 @@ export const DEFAULTS = {
     cellular: 'high',
     spatial: 'auto',
     transition: 'automix',
+    activity: 'off',
+    subscribed: true,
     // 交叉淡化的时长（秒，1–12）
     crossfade: 6,
     // 歌词界面请求 wrapper-lite /lyrics 的 language（空为跟随曲库语言）与 script（空为不传，即 en-Latn），与下载的分开设置
@@ -279,6 +282,8 @@ function clean(section, raw) {
       cellular: oneOf(r.cellular, o.quality, legacy || d.cellular),
       spatial: oneOf(r.spatial, o.spatial, r.quality === 'dolby' && r.spatial === undefined ? 'always' : d.spatial),
       transition: oneOf(r.transition, o.transition, d.transition),
+      activity: oneOf(r.activity, o.activity, d.activity),
+      subscribed: bool(r.subscribed, d.subscribed),
       lyricsLang: langTag(r.lyricsLang, d.lyricsLang),
       lyricsScript: langTag(r.lyricsScript, d.lyricsScript),
       crossfade: int(r.crossfade, 1, 12, d.crossfade),

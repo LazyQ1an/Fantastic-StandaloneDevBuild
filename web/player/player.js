@@ -560,6 +560,11 @@
       artist: entry.artist,
       artists: entry.artists,
       album: entry.album,
+      albumId: entry.albumId,
+      playlistId: entry.playlistId,
+      stationId: entry.stationId,
+      durationMs: entry.durationMs || entry.duration,
+      isPreview: entry.isPreview,
       href: entry.href,
       albumHref: entry.albumHref,
       artwork: entry.artwork,
@@ -1714,7 +1719,7 @@
       this.promote();
     }
 
-    promote() {
+    promote(skipPosition) {
       const next = this.next;
       this.next = null;
       const old = this.transcoder;
@@ -1729,15 +1734,16 @@
         pendingSegments: next.pendingSegments,
       });
       if (old) old.destroy();
-      if (this.onTrackChange) this.onTrackChange(next.item);
+      if (this.onTrackChange) this.onTrackChange(next.item, skipPosition);
     }
 
     /** 手动下一首：下一首已接上时直接跳到接缝处，不重新加载 */
     skipToNext() {
       const next = this.next;
       if (!next || next.base === null) return false;
+      const skipPosition = this.audio.currentTime - this.base;
       this.audio.currentTime = next.base;
-      this.promote();
+      this.promote(skipPosition);
       return true;
     }
 
@@ -2335,7 +2341,7 @@
     }
 
     /** 开始过渡：下一首开始播放并成为当前曲目，上一首按规划淡出 */
-    async begin(pending, plan) {
+    async begin(pending, plan, manual = false) {
       if (pending.state !== 'ready') return;
       pending.state = 'started';
       clearTimeout(this.beginTimer);
@@ -2356,6 +2362,7 @@
       }
       if (this.pending !== pending) { voice.release(); return; }
       this.pending = null;
+      player.activity?.finish(manual ? 'skip' : 'complete', player.transport().currentTime);
       const outgoing = player.detachVoice();
       // 按规划开始的（不是拖动或手动下一首）：时间轴以规划的 x0 为准，开始的误差由相位锁修正
       const start = plan.kind !== 'skip' && Math.abs(actual - plan.x0) < 0.3 ? plan.x0 : actual;
@@ -2446,7 +2453,7 @@
       const pending = this.pending;
       if (!pending || pending.state !== 'ready' || pending.entry !== this.player.upcomingEntry()) return false;
       const paused = this.player.transport().paused;
-      this.begin(pending, this.quickPlan(pending, auto || paused ? 0 : SKIP_FADE));
+      this.begin(pending, this.quickPlan(pending, auto || paused ? 0 : SKIP_FADE), !auto);
       return true;
     }
 
@@ -2961,6 +2968,7 @@
       const key = pcm ? [pcm.serial || (pcm.serial = ++pcmSerial), pcm.paused, pcm.seeking, pcm.failed, pcm.gaveUp, pcm.channels, pcm.dataset, this.jocFallback, this.loading, this.current && this.current.mode].join() : '';
       if (key === this.pcmKey) return;
       this.pcmKey = key;
+      if (pcm && !pcm.paused && !pcm.seeking && !pcm.failed && !this.attempting) this.activity?.playing();
       this.renderToggle();
       this.renderMode();
       this.emit();
@@ -2980,11 +2988,19 @@
       const mse = new MseEngine(audio);
       /** voice：占用它的、不是当前曲目的 Voice（准备中的下一首、淡出中的上一首），空闲时为 null */
       const deck = { audio, mse, clock: null, voice: null };
-      mse.onTrackChange = (item) => { if (this.mse === mse) this.advance(item); };
+      mse.onTrackChange = (item, skipPosition) => { if (this.mse === mse) this.advance(item, skipPosition); };
       deck.clock = new AudioClock(audio, () => (this.current && isElementMode(this.current.mode) ? mse.base : 0));
       const on = (ev, fn) => audio.addEventListener(ev, () => { if (this.audio === audio) fn(); });
       ['timeupdate', 'progress', 'durationchange', 'loadedmetadata'].forEach((ev) => on(ev, () => this.renderProgress()));
       ['play', 'pause', 'playing', 'waiting', 'ended'].forEach((ev) => on(ev, () => { this.renderToggle(); this.emit(); }));
+      on('playing', () => {
+        if (!this.attempting && isElementMode(this.current?.mode) && !audio.paused) this.activity?.playing();
+      });
+      on('pause', () => {
+        if (!this.attempting && isElementMode(this.current?.mode) && audio.paused && !audio.ended && !audio.error) {
+          this.activity?.finish('pause');
+        }
+      });
       on('ended', () => this.ended());
       on('error', () => this.handleAudioError(audio));
       this.decks.push(deck);
@@ -3091,7 +3107,7 @@
       if ('mediaSession' in navigator) {
         const ms = navigator.mediaSession;
         ms.setActionHandler('play', () => this.transport().play());
-        ms.setActionHandler('pause', () => this.transport().pause());
+        ms.setActionHandler('pause', () => this.pause());
         ms.setActionHandler('seekbackward', () => this.seekBy(-10));
         ms.setActionHandler('seekforward', () => this.seekBy(10));
         try { ms.setActionHandler('seekto', (d) => { this.transport().currentTime = d.seekTime; }); } catch {}
@@ -3549,15 +3565,17 @@
     /** 下一首；auto 为播放到结尾时自动切换（单曲重复只在这时生效，手动下一首照常切歌） */
     next(auto = false) {
       if (!this.current) return;
+      if (auto) this.activity?.finish('complete');
       const q = this.queue;
       if (auto && this.repeat === 'one') { this.restart(); return; }
       // 下一首已接在当前曲目之后时直接跳到接缝处，不重新加载（后台从通知栏切歌也不中断）
       if (this.nextEntry && this.nextEntry === this.upcomingEntry() && this.mse.skipToNext()) return;
       // 过渡已经准备好下一首：手动下一首快速淡过去，播完时直接接上
       if (this.mixer.skip(auto)) return;
-      if (q && q.entries[q.pos + 1]) { this.playAt(q.pos + 1); return; }
+      if (q && q.entries[q.pos + 1]) { this.playAt(q.pos + 1, auto ? 'complete' : 'skip'); return; }
       if (this.repeat !== 'all') return;
-      if (q && q.entries.length > 1) this.playAt(0); else this.restart();
+      if (q && q.entries.length > 1) this.playAt(0, auto ? 'complete' : 'skip');
+      else this.restart(!auto);
     }
 
     /** 与 Apple Music 相同：已播放超过 3 秒时回到开头，否则上一首（全部重复时从第一首回到最后一首） */
@@ -3565,14 +3583,16 @@
       if (!this.current) return;
       const q = this.queue;
       const first = !q || q.pos === 0;
-      if (this.transport().currentTime > 3 || (first && (this.repeat !== 'all' || !q || q.entries.length < 2))) { this.restart(); return; }
-      this.playAt(first ? q.entries.length - 1 : q.pos - 1);
+      if (this.transport().currentTime > 3 || (first && (this.repeat !== 'all' || !q || q.entries.length < 2))) { this.restart(true); return; }
+      this.playAt(first ? q.entries.length - 1 : q.pos - 1, 'skip');
     }
 
-    restart() {
+    restart(manual = false) {
       const transport = this.transport();
+      if (manual) this.activity?.finish('skip');
       transport.currentTime = 0;
       if (transport.paused) transport.play().catch((err) => this.showError(err.message));
+      else this.activity?.playing(0);
     }
 
     /** 显示播放条，页面按其高度留出底部空间（通知、错误信息换行时高度会变） */
@@ -3640,6 +3660,7 @@
       source = ['qq', 'ncm'].includes(source) ? source : 'apple';
       const previous = this.source || 'apple';
       if (source === previous) return;
+      this.activity?.finish('stop');
       this.sourceContexts ||= new Map();
       this.sourceContexts.set(previous, { queue: this.queue, current: this.current, time: this.transport().currentTime });
       this.playToken++;
@@ -3852,7 +3873,10 @@
     }
 
     /** MseEngine 播放到下一首（接缝处或 skipToNext）：更新队列位置与曲目信息，再准备之后的一首 */
-    advance(item) {
+    advance(item, skipPosition) {
+      // MSE 已换掉时间基准，上一首的位置要用切换前的快照。
+      if (skipPosition == null) this.activity?.finish('complete', this.current?.duration);
+      else this.activity?.finish('skip', skipPosition);
       const q = this.queue;
       const pos = q ? q.entries.indexOf(this.nextEntry) : -1;
       if (pos >= 0) q.pos = pos;
@@ -3860,6 +3884,7 @@
       this.queueSerial++;
       this.pendingKey = null;
       this.current = { ...item, duration: this.mse.playlist.duration };
+      this.activity?.playing(0);
       this.applyVolume();
       this.showError('');
       this.renderTrackText();
@@ -3873,7 +3898,7 @@
       this.extendQueue();
     }
 
-    async playAt(pos) {
+    async playAt(pos, reason = 'stop') {
       const entry = this.queue.entries[pos];
       this.queue.pos = pos;
       this.extendQueue();
@@ -3884,7 +3909,7 @@
         const item = await resolveEntry(entry);
         if (serial !== this.queueSerial) return;
         this.pendingKey = null;
-        await this.start(item);
+        await this.start(item, { reason });
       } catch (err) {
         if (serial !== this.queueSerial) return;
         this.pendingKey = null;
@@ -3894,9 +3919,10 @@
     }
 
     /** options.force：同一首同一音质也重新开始（JOC 设置变化后换播放方式，见 replay） */
-    async start(item, { force = false, resumeAt: savedTime, paused = false, modes: requestedModes } = {}) {
+    async start(item, { force = false, resumeAt: savedTime, paused = false, modes: requestedModes, reason = 'stop' } = {}) {
       item = withIdentity(item);
-      if (!force && this.current && trackKey(this.current) === trackKey(item) && this.current.id === item.id) { this.toggle(); return; }
+      const sameTrack = this.current && trackKey(this.current) === trackKey(item) && reason === 'stop';
+      if (!force && sameTrack && this.current.id === item.id) { this.toggle(); return; }
       this.nativeFallback = null;
       this.jocMode = jocSettings().mode;
       this.jocStale = false;
@@ -3916,7 +3942,8 @@
         item.artworkFetchUrl = albumMid ? qq.coverUrl(albumMid) : '';
       }
       // 同一首歌切换音质时从当前位置继续；专辑页换曲（track 不同）从头播放
-      const resumeAt = savedTime ?? (this.current && trackKey(this.current) === trackKey(item) ? this.transport().currentTime : 0);
+      const resumeAt = savedTime ?? (sameTrack ? this.transport().currentTime : 0);
+      if (!sameTrack) this.activity?.finish(reason);
       this.current = { ...item, mode: modes[0], duration: 0 };
       const entry = this.queue?.entries[this.queue.pos];
       if (isNativeSource(item) && entry && trackKey(entry) === trackKey(item)) {
@@ -3971,6 +3998,7 @@
           if (paused && token === this.playToken) this.audio.pause();
           this.renderProgress();
           if (token === this.playToken) {
+            if (!paused) this.activity?.playing(resumeAt);
             this.nextEntry = null; // 新的 MediaSource 上还没有接任何曲目
             this.prepareNext();
           }
@@ -4193,6 +4221,7 @@
       this.jocStale = false;
       this.jocFallback = isJocCodec(item.codecs) && jocSettings().mode === 'binaural' && mode !== 'jocbin';
       this.current = { ...item, mode, duration: voice.duration };
+      this.activity?.playing();
       this.applyVolume();
       this.showError('');
       this.renderTrackText();
@@ -4223,12 +4252,15 @@
       const transport = this.transport();
       // 暂停时改了 JOC 设置：按新的播放方式从当前位置开始
       if (this.jocStale && transport.paused) { this.replay(); return; }
-      if (transport.paused) transport.play().catch((err) => this.showError(err.message)); else transport.pause();
+      if (transport.paused) transport.play().catch((err) => this.showError(err.message)); else this.pause();
     }
 
     /** 其他媒体（如 MV）开始播放时暂停 */
     pause() {
-      if (this.current && !this.transport().paused) this.transport().pause();
+      if (this.current && !this.transport().paused) {
+        this.activity?.finish('pause');
+        this.transport().pause();
+      }
     }
 
     seekBy(delta) {

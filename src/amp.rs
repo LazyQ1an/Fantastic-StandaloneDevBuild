@@ -727,6 +727,73 @@ fn same_origin(headers: &HeaderMap) -> bool {
     headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_none_or(|v| v == "same-origin")
 }
 
+// 播放活动只使用部署方自己的 MusicKit 凭据，不能回退到目录代理的网页令牌。
+const ACTIVITY_URL: &str = "https://universal-activity-service.itunes.apple.com/play";
+const ACTIVITY_FILE: &str = "FANTASTIC_MUSICKIT_TOKEN_FILE";
+const ACTIVITY_TOKEN: &str = "FANTASTIC_MUSICKIT_TOKEN";
+
+pub(crate) fn activity_configured() -> bool {
+    [ACTIVITY_FILE, ACTIVITY_TOKEN].iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+}
+
+async fn activity_developer_token() -> Option<String> {
+    // 轮换文件时无需重启。文件不可用时拒绝发送，避免误用其他账号。
+    let value = match std::env::var_os(ACTIVITY_FILE).filter(|s| !s.is_empty()) {
+        Some(path) => tokio::fs::read_to_string(path).await.ok()?,
+        None => std::env::var(ACTIVITY_TOKEN).ok()?,
+    };
+    let token = value.trim();
+    (!token.is_empty()).then(|| token.to_owned())
+}
+
+fn valid_play_activity(event: &serde_json::Value) -> bool {
+    let Some(id) = event["ids"]["subscription-adam-id"].as_str() else { return false };
+    let Some(duration) = event["media-duration-in-milliseconds"].as_u64() else { return false };
+    let Some(start) = event["start-position-in-milliseconds"].as_u64() else { return false };
+    let Some(elapsed) = event["milliseconds-since-play"].as_u64() else { return false };
+    if id.is_empty() || id.len() > 19 || id.starts_with('0') || !id.bytes().all(|v| v.is_ascii_digit())
+        || duration == 0 || start > duration || event["type"] != 1 || event["media-type"] != 0
+        || event["source-type"] != 10 || !event["sb-enabled"].is_boolean()
+        || !event["build-version"].as_str().is_some_and(|v| v.starts_with("Fantastic ")) {
+        return false;
+    }
+    match event["event-type"].as_u64() {
+        Some(1) => elapsed == 0 && event.get("end-reason-type").is_none() && event.get("end-position-in-milliseconds").is_none(),
+        Some(0) => matches!(event["end-reason-type"].as_u64(), Some(2 | 3 | 5 | 7 | 17))
+            && event["end-position-in-milliseconds"].as_u64().is_some_and(|end| end <= duration),
+        _ => false,
+    }
+}
+
+/// 单个播放片段的开始或结束。固定目标、不跟随重定向、不重试，也不转发上游响应体。
+pub async fn play_activity_handler(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response<Body> {
+    if !same_origin(&headers) || headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()) != Some("application/json") {
+        return error(StatusCode::FORBIDDEN, "Same-origin JSON required");
+    }
+    let Some(user) = user_token(&headers) else { return missing_user_token() };
+    if body.len() > 4096 { return error(StatusCode::PAYLOAD_TOO_LARGE, "Activity too large"); }
+    let Ok(event) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return error(StatusCode::BAD_REQUEST, "Invalid activity");
+    };
+    if !valid_play_activity(&event) { return error(StatusCode::BAD_REQUEST, "Invalid activity"); }
+    let Some(developer) = activity_developer_token().await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "MusicKit is not configured");
+    };
+    let result = state.amp.user_client.post(ACTIVITY_URL)
+        .timeout(Duration::from_secs(10))
+        .bearer_auth(developer)
+        .header("media-user-token", user)
+        .header("user-agent", concat!("Fantastic/", env!("CARGO_PKG_VERSION")))
+        .json(&json!({ "client_id": "JSCLIENT", "event_type": "JSPLAY", "data": [event] }))
+        .send().await;
+    match result {
+        Ok(res) if res.status().is_success() => Response::builder().status(StatusCode::NO_CONTENT)
+            .header(CACHE_CONTROL, "no-store").body(Body::empty()).unwrap(),
+        Ok(res) if res.status().is_client_error() => error(res.status(), "Activity rejected"),
+        _ => error(StatusCode::BAD_GATEWAY, "Activity unavailable"),
+    }
+}
+
 /// 页面经 HTTPS 打开（直接或经反向代理）：cookie 加 Secure 与 `__Host-` 前缀
 fn https_request(headers: &HeaderMap) -> bool {
     let header = |name| headers.get(name).and_then(|v: &axum::http::HeaderValue| v.to_str().ok()).unwrap_or_default();
@@ -1064,6 +1131,28 @@ mod tests {
             map.append(*name, value.parse().unwrap());
         }
         map
+    }
+
+    #[test]
+    fn activity_accepts_one_real_playback_boundary() {
+        let mut event = json!({
+            "type": 1, "media-type": 0, "source-type": 10, "build-version": "Fantastic dev",
+            "ids": { "subscription-adam-id": "123" }, "sb-enabled": true,
+            "media-duration-in-milliseconds": 180000, "start-position-in-milliseconds": 400,
+            "event-type": 1, "milliseconds-since-play": 0
+        });
+        assert!(valid_play_activity(&event));
+        assert!(!valid_play_activity(&json!([event])));
+        event["end-reason-type"] = json!(3);
+        assert!(!valid_play_activity(&event));
+        event["event-type"] = json!(0);
+        event["end-position-in-milliseconds"] = json!(5000);
+        for reason in [2, 3, 5, 7, 17] {
+            event["end-reason-type"] = json!(reason);
+            assert!(valid_play_activity(&event));
+        }
+        event["end-position-in-milliseconds"] = json!(180001);
+        assert!(!valid_play_activity(&event));
     }
 
     #[test]

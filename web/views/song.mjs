@@ -205,6 +205,8 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
     return {
       id: `${adamId}:${v.group_id}`,
       track: adamId,
+      albumId: song?.relationships?.albums?.data?.[0]?.id || a.playParams?.albumId,
+      durationMs: a.durationInMillis,
       country,
       codecs: v.codecs,
       m3u8Url: v.m3u8Url,

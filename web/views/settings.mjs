@@ -645,6 +645,25 @@ export function mount({ root, signal, onLangChange, toast }) {
       networkRow('cellular', ICON_CELLULAR),
       el('div', { className: 'set-row set-row-note' }, networkNote, el('span', { className: 'set-desc', textContent: t('set.playQualityNote') })));
 
+    const [activityOptions, syncActivity] = radios(t('set.activityMode'),
+      OPTIONS.playback.activity.map((v) => [v, t(`set.activity.${v}`)]), async (activity) => {
+        if (activity === 'send') {
+          if (!window.FANTASTIC_HOST?.playActivity) { toast(t('set.activityUnavailable')); return; }
+          if (!tokenTail() && !await askToken()) return;
+        }
+        setPlay({ activity });
+      });
+    const [subscription, syncSubscription] = radios(t('set.activitySubscription'),
+      [[true, t('set.activitySubscribed')], [false, t('set.activityFree')]], (subscribed) => setPlay({ subscribed }));
+    const subscriptionRow = row(t('set.activitySubscription'), '', subscription);
+    playControls.push(({ play }) => {
+      syncActivity(play.activity);
+      syncSubscription(play.subscribed);
+      subscriptionRow.hidden = play.activity === 'off';
+    });
+    const activity = section('play-activity', 'set.activity',
+      row(t('set.activityMode'), t('set.activityDescription'), activityOptions, { wide: true }), subscriptionRow);
+
     // 歌曲之间的过渡（player.js 的 Mixer）：关闭 / AutoMix / 交叉淡化，交叉淡化可选时长；浏览器不能调节 <audio> 音量时不可用
     const [transition, syncTransition] = radios(t('set.transitionMode'),
       OPTIONS.playback.transition.map((v) => [v, t(`set.transition.${v}`)]), (v) => setPlay({ transition: v }));
@@ -725,7 +744,7 @@ export function mount({ root, signal, onLangChange, toast }) {
     // 歌词字体：字体库与添加字体（上传、网址、本机字体、中文网字计划），保存在浏览器的 IndexedDB 里，「恢复默认」不影响
     const fonts = fontSection({ section, toast, signal: fontsAbort.signal });
 
-    playback.replaceChildren(quality, transitions, spatialSection, volume, lyrics, fonts, el('div', { className: 'set-footer' }, reset));
+    playback.replaceChildren(quality, transitions, activity, spatialSection, volume, lyrics, fonts, el('div', { className: 'set-footer' }, reset));
     syncPlayback();
   }
 

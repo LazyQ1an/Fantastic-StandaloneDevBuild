@@ -327,6 +327,7 @@ export function mount({ root, url, signal, player, navigate, onLangChange, toast
     const a = track.attributes;
     return {
       track: track.id,
+      playlistId,
       country,
       name: a.name,
       artist: a.artistName,

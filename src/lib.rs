@@ -32,6 +32,7 @@ fn apple_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         // 电台（wrapper-lite 没有这些接口）：带页面传来的 media-user-token 请求 amp-api 与 Apple 的 license 服务器
         // 页面把 media-user-token 存进 HttpOnly cookie（POST）或清除（DELETE）
         .route("/station/token", post(amp::station_token_handler).delete(amp::station_token_clear_handler))
+        .route("/station/play-activity", post(amp::play_activity_handler))
         .route("/station/assets", get(amp::station_assets_handler))
         .route("/station/next-tracks/:id", post(amp::station_next_tracks_handler))
         .route("/station/storefront", get(amp::station_storefront_handler))

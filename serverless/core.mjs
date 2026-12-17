@@ -428,6 +428,53 @@ async function stationLicense(platform, request, user) {
   return userRequest(platform, value.url, user, { method: 'POST', body: JSON.stringify(value.body), license: { renewal: value.renewal === true } });
 }
 
+// 与 src/amp.rs 一致，每次从当前请求和部署配置取凭据。活动数据不走目录令牌缓存。
+function getTokens(request, env) {
+  return { developerToken: String(env.FANTASTIC_MUSICKIT_TOKEN ?? '').trim(), mediaUserToken: userToken(request) };
+}
+
+function validPlayActivity(event) {
+  const duration = event?.['media-duration-in-milliseconds'];
+  const start = event?.['start-position-in-milliseconds'];
+  const elapsed = event?.['milliseconds-since-play'];
+  const id = event?.ids?.['subscription-adam-id'];
+  if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id) || !Number.isSafeInteger(duration) || duration <= 0 ||
+      !Number.isSafeInteger(start) || start < 0 || start > duration || !Number.isSafeInteger(elapsed) || elapsed < 0 ||
+      event.type !== 1 || event['media-type'] !== 0 || event['source-type'] !== 10 || typeof event['sb-enabled'] !== 'boolean' ||
+      typeof event['build-version'] !== 'string' || !event['build-version'].startsWith('Fantastic ')) return false;
+  const end = event['end-position-in-milliseconds'];
+  if (event['event-type'] === 1) return elapsed === 0 && end === undefined && event['end-reason-type'] === undefined;
+  return event['event-type'] === 0 && [2, 3, 5, 7, 17].includes(event['end-reason-type']) &&
+    Number.isSafeInteger(end) && end >= 0 && end <= duration;
+}
+
+async function playActivity(request, env) {
+  const site = request.headers.get('sec-fetch-site');
+  if ((site && site !== 'same-origin') || request.headers.get('content-type') !== 'application/json') {
+    return fail(403, 'Same-origin JSON required');
+  }
+  const { developerToken, mediaUserToken } = getTokens(request, env);
+  if (!mediaUserToken) return fail(401, 'MusicKit authorization required');
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength > 4096) return fail(413, 'Activity too large');
+  let event;
+  try { event = JSON.parse(new TextDecoder().decode(bytes)); } catch { return fail(400, 'Invalid activity'); }
+  if (!validPlayActivity(event)) return fail(400, 'Invalid activity');
+  if (!developerToken) return fail(503, 'MusicKit is not configured');
+  try {
+    const result = await fetch('https://universal-activity-service.itunes.apple.com/play', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+      headers: {
+        'content-type': 'application/json', 'user-agent': `Fantastic/${VERSION}`,
+        authorization: `Bearer ${developerToken}`, 'media-user-token': mediaUserToken,
+      },
+      body: JSON.stringify({ client_id: 'JSCLIENT', event_type: 'JSPLAY', data: [event] }),
+    });
+    if (result.ok) return new Response(null, { status: 204, headers: NO_STORE });
+    return fail(result.status >= 400 && result.status < 500 ? result.status : 502, 'Activity rejected');
+  } catch { return fail(502, 'Activity unavailable'); }
+}
+
 /** /station/...：不是电台接口时返回 null */
 function stationRoute(method, path, url, request, platform) {
   if (path === '/station/token' && (method === 'POST' || method === 'DELETE')) return stationToken(method, request, url);
@@ -757,6 +804,7 @@ export async function handle(request, env = {}, platform = {}) {
     // 部署环境，页面在 wrapper.js 之前加载（二进制由 src/handlers.rs 的 host_js_handler 生成）
     if (path === '/assets/host.js') {
       const host = { serverWrapper: wrapper !== null, version: VERSION };
+      if (String(env.FANTASTIC_MUSICKIT_TOKEN ?? '').trim()) host.playActivity = true;
       const hint = String(env?.FANTASTIC_WRAPPER_HINT ?? '').trim();
       if (hint) host.hint = hint;
       const amllApi = String(env?.FANTASTIC_AMLL_API ?? '').trim().replace(/\/+$/, '');
@@ -772,6 +820,7 @@ export async function handle(request, env = {}, platform = {}) {
     if (path === '/parse/mv-master') return mvMasterByUrl(url.searchParams.get('url'));
   }
   if (path.startsWith('/station/')) {
+    if (method === 'POST' && path === '/station/play-activity') return playActivity(request, env);
     const response = stationRoute(method, path, url, request, platform);
     if (response) return response;
   }

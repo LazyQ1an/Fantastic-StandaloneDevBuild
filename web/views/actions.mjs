@@ -174,6 +174,9 @@ export function songEntry(track, country, context = {}) {
   return {
     source: 'apple', key: `apple:${track.id}`,
     track: track.id,
+    albumId: track.relationships?.albums?.data?.[0]?.id || a.playParams?.albumId,
+    playlistId: context.playlistId,
+    stationId: context.stationId,
     country,
     name: a.name,
     artist: a.artistName,
@@ -292,7 +295,7 @@ async function collectionEntries(target) {
   const res = c.resource;
   const a = res.attributes || {};
   const context = res.type === 'playlists'
-    ? { album: a.name, artwork: (a.editorialArtwork && a.editorialArtwork.staticDetailSquare) || a.artwork }
+    ? { album: a.name, playlistId: res.id, artwork: (a.editorialArtwork && a.editorialArtwork.staticDetailSquare) || a.artwork }
     : { album: a.name, albumHref: pagePath(res, c.country), artwork: a.artwork };
   return c.tracks.filter((track) => track.type === 'songs' && playable(track)).map((track) => songEntry(track, c.country, context));
 }

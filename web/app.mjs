@@ -13,6 +13,8 @@ import { openMenu, createActions, nowPlayingTarget, songTarget } from '/assets/v
 import { mountDownloadCenter } from '/assets/download/center.mjs';
 import { installArtworkMenu } from '/assets/views/artwork-menu.mjs';
 import { prefs, playbackFor, onNetworkChange } from '/assets/prefs.mjs';
+import { tokenTail, onTokenChange } from '/assets/station.mjs';
+import { connectActivity } from '/assets/player/play-activity.mjs';
 import { regionlessResource, guessStorefront } from '/assets/amp.mjs';
 
 const { AmPlayer, useJocSettings, usePlaybackSettings } = window.AmHook;
@@ -135,6 +137,7 @@ useJocSettings({ get: () => prefs.get('joc'), set: (patch) => prefs.set('joc', p
 // set 供待播清单里的 AutoMix 开关使用
 usePlaybackSettings({ get: () => playbackFor(prefs.get('playback')), set: (patch) => prefs.set('playback', patch) });
 const player = new AmPlayer($('player'));
+player.activity = connectActivity(player, { prefs, tokenTail, onTokenChange });
 // 「自动」时全景声是否优先取决于 JOC 渲染是否开启，所以也算上 JOC 的方式
 const playbackState = () => JSON.stringify([playbackFor(prefs.get('playback')), prefs.get('joc').mode !== 'off']);
 let playbackKey = playbackState();

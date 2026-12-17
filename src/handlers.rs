@@ -68,6 +68,9 @@ pub async fn fallback_handler(uri: Uri, headers: HeaderMap) -> Response<Body> {
 pub async fn host_js_handler(State(state): State<Arc<AppState>>) -> Response<Body> {
     let config = &state.config;
     let mut host = json!({ "serverWrapper": config.wrapper_relay, "amllApi": config.amll_api, "qqEnabled": state.qq.is_some(), "ncmEnabled": true, "version": env!("CARGO_PKG_VERSION") });
+    if crate::amp::activity_configured() {
+        host["playActivity"] = json!(true);
+    }
     if !config.wrapper_relay {
         host["wrapper"] = json!({
             "url": config.wrapper_url,

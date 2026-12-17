@@ -189,7 +189,7 @@ function mountTracks({ signal, player, navigate, toast }, $) {
   }
 
   const songs = () => tracks.filter((track) => track.type === 'songs' && playable(track));
-  const entryOf = (track) => songEntry(track, country);
+  const entryOf = (track) => songEntry(track, country, { stationId: id });
 
   function trackRow(track, index) {
     const a = track.attributes;
