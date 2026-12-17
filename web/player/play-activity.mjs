@@ -46,7 +46,8 @@ export class PlayReporter {
     const generation = this.generation;
     const event = {
       type: 1, 'media-type': 0, 'source-type': 10,
-      'utc-offset-in-seconds': -new Date().getTimezoneOffset() * 60,
+      // UTC 下也保持与 JSON 往返后的值一致，避免生成 -0。
+      'utc-offset-in-seconds': -new Date().getTimezoneOffset() * 60 || 0,
       'sb-enabled': this.subscribed(), 'private-enabled': false, offline: false, 'siri-initiated': false,
       'persistent-id': eventId(),
       'build-version': 'Fantastic ' + (globalThis.FANTASTIC_HOST?.version || 'dev'),
